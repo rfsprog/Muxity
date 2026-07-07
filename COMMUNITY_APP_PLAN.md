@@ -210,6 +210,65 @@ Deferred per scope decision — full breadth was explicitly de-prioritized for M
 | 6 | Admin, Trust & Safety | Clearance workflow, audit log, billing |
 | 7 | Scale & Mobile | Native/PWA app, push infra, observability |
 
+The Deployment Track below is not a numbered phase — it runs in parallel,
+starting alongside Phase 1, so there's always a working self-hosted
+environment to deploy each phase's features into as they land.
+
+---
+
+## Deployment Track — Self-Hosted Docker + GitHub Actions (parallel track)
+
+**Decision:** this app deploys as a Docker Compose stack on the owner's home
+server. A self-hosted GitHub Actions runner installed on that server picks up
+deploy jobs, so `git push` results in a live redeploy without any cloud
+hosting cost. Setup instructions for the server side live in
+[`SELF_HOSTED_SETUP.md`](./SELF_HOSTED_SETUP.md).
+
+### D1 — Runner & Server Prep (parallel with Phase 1)
+- [ ] Docker Engine + Compose plugin installed on the home server
+- [ ] GitHub Actions self-hosted runner registered to this repo, running as a
+      systemd service (survives reboot/crash), labeled e.g.
+      `[self-hosted, community-app]` so workflows can target it specifically
+- [ ] Deploy directory convention on the server (e.g. `/opt/community-app/`)
+      holding `docker-compose.yml` + a `.env` that is **never committed to
+      git**
+- [ ] Reverse proxy in front of the stack (Caddy recommended — automatic
+      Let's Encrypt TLS) so only 80/443 are exposed; every app service stays
+      on the internal Docker network
+- [ ] Host firewall: only 80/443 open publicly; SSH restricted to
+      LAN/VPN only
+
+### D2 — CI: Build & Deploy Pipeline (parallel with Phase 2+, once services exist)
+- [ ] `.github/workflows/community-app-deploy.yml`: build job on
+      `ubuntu-latest` builds each service's Docker image and pushes to GHCR
+      (tagged with commit SHA + `latest`)
+- [ ] Deploy job runs `runs-on: [self-hosted, community-app]` — i.e. on the
+      home server itself — and does `docker compose pull && docker compose up
+      -d --remove-orphans`, then prunes dangling images
+- [ ] Secrets (DB password, JWT signing key, SMTP creds, etc.) live in GitHub
+      Environment secrets and/or a `.env` that's provisioned once on the
+      server and left alone — the workflow should never need to print or
+      recreate real secrets on every run
+- [ ] Use a GitHub **Environment** (e.g. `home-server`) with required
+      reviewers if you want a manual approval gate before deploys go live
+
+### D3 — Observability & Backups (parallel with Phase 6-7)
+- [ ] Nightly `pg_dump` cron on the host, rotated (e.g. keep 14 days), copied
+      offsite (a home server has no redundancy by default — a disk failure
+      without an offsite backup is unrecoverable)
+- [ ] Deploy success/failure notification (ntfy.sh, Discord/Slack webhook, or
+      email) as the last step of the deploy job
+- [ ] Basic health checks (`GET /health`) polled by a lightweight uptime
+      monitor (e.g. Uptime Kuma, itself just another container in the same
+      compose stack)
+
+### Risk: home server as a single point of failure
+No cloud provider SLA backs this — uptime depends on home power/internet, and
+there's no automatic failover. Mitigate with: automated offsite backups (D3),
+a documented restore procedure (restore from `pg_dump` + redeploy via the same
+compose file), and treating the reverse-proxy TLS cert renewal and OS security
+updates as routine maintenance, not one-time setup.
+
 ---
 
 ## Key Technology Decisions (recommendation, open to change)
@@ -222,6 +281,7 @@ Deferred per scope decision — full breadth was explicitly de-prioritized for M
 | Frontend | Responsive web app first, PWA-installable | Defers native mobile cost until Phase 7 while still giving an "app-like" experience |
 | Notifications | Transactional email first (e.g. SES/Postmark), push added in Phase 7 | Matches MVP scope; push requires mobile app investment |
 | Multi-tenancy | Shared DB, `TenantId` column + row-level security | Simpler ops than DB-per-tenant; revisit if a church needs hard data isolation guarantees |
+| Deployment | Docker Compose on a self-hosted home server, deployed via a self-hosted GitHub Actions runner installed on that server | No cloud hosting cost, full control over church-member PII; see Deployment Track below and `SELF_HOSTED_SETUP.md` |
 
 ---
 
